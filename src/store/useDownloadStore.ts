@@ -1,50 +1,72 @@
-import { MMKV } from 'react-native-mmkv';
 import { create } from 'zustand';
-import { DownloadedVideo, Video } from '../types';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import { DownloadedVideo } from '../types';
+import type { MMKV } from 'react-native-mmkv'; // Type-only import is safe
 
-export const storage = new MMKV();
+// Safely initialize MMKV
+export const storage = (() => {
+    try {
+        // Use require to prevent crash if module is missing/broken
+        const { MMKV } = require('react-native-mmkv');
+        if (!MMKV) throw new Error("MMKV class not found in export");
+        return new MMKV();
+    } catch (e) {
+        console.error("Failed to initialize MMKV. Using mock storage.", e);
+        return {
+            getString: () => null,
+            set: () => { },
+            delete: () => { },
+            rec: () => { }, // Adding potential missing methods to be safe
+        } as unknown as MMKV;
+    }
+})();
+
+// Create a storage adapter for Zustand
+const zustandStorage = {
+    setItem: (name: string, value: string) => {
+        return storage.set(name, value);
+    },
+    getItem: (name: string) => {
+        const value = storage.getString(name);
+        return value ?? null;
+    },
+    removeItem: (name: string) => {
+        return storage.delete(name);
+    },
+};
 
 interface DownloadState {
     downloads: DownloadedVideo[];
-    // Actions
     addDownload: (video: DownloadedVideo) => void;
     removeDownload: (videoId: string) => void;
     isDownloaded: (videoId: string) => boolean;
-    loadDownloads: () => void;
 }
 
-/* 
- * We use MMKV to persist the list of downloaded videos (metadata).
- * The actual video files are stored in the filesystem.
- */
-export const useDownloadStore = create<DownloadState>((set, get) => ({
-    downloads: [],
+export const useDownloadStore = create<DownloadState>()(
+    persist(
+        (set, get) => ({
+            downloads: [],
 
-    loadDownloads: () => {
-        const json = storage.getString('downloads');
-        if (json) {
-            set({ downloads: JSON.parse(json) });
+            addDownload: (video: DownloadedVideo) => {
+                const current = get().downloads;
+                // Avoid duplicates
+                if (current.some(d => d.id === video.id)) return;
+                set({ downloads: [video, ...current] });
+            },
+
+            removeDownload: (videoId: string) => {
+                set({
+                    downloads: get().downloads.filter(d => d.id !== videoId)
+                });
+            },
+
+            isDownloaded: (videoId: string) => {
+                return get().downloads.some(d => d.id === videoId);
+            }
+        }),
+        {
+            name: 'download-storage',
+            storage: createJSONStorage(() => zustandStorage),
         }
-    },
-
-    addDownload: (video: DownloadedVideo) => {
-        const current = get().downloads;
-        const updated = [video, ...current];
-        set({ downloads: updated });
-        storage.set('downloads', JSON.stringify(updated));
-    },
-
-    removeDownload: (videoId: string) => {
-        const current = get().downloads;
-        const updated = current.filter(d => d.id !== videoId);
-        set({ downloads: updated });
-        storage.set('downloads', JSON.stringify(updated));
-    },
-
-    isDownloaded: (videoId: string) => {
-        return get().downloads.some(d => d.id === videoId);
-    }
-}));
-
-// Initialize immediately
-useDownloadStore.getState().loadDownloads();
+    )
+);
