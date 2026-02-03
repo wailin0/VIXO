@@ -8,7 +8,7 @@ import {
     Dimensions,
     Platform,
 } from 'react-native';
-import { Home, Compass, FolderHeart, Menu, X } from 'lucide-react-native';
+import { Home, FolderHeart, Menu, X } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { Text } from './Text';
 
@@ -17,7 +17,7 @@ const BUTTON_SIZE = 56;
 const MENU_ITEM_SIZE = 50;
 
 interface FloatingMenuProps {
-    onNavigate: (screen: 'Home' | 'Explore' | 'Library') => void;
+    onNavigate: (screen: 'Home' | 'Library') => void;
     currentScreen: string;
 }
 
@@ -41,7 +41,7 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({ onNavigate, currentS
         setIsExpanded(!isExpanded);
     };
 
-    const handleNavigate = (screen: 'Home' | 'Explore' | 'Library') => {
+    const handleNavigate = (screen: 'Home' | 'Library') => {
         onNavigate(screen);
         toggleMenu();
     };
@@ -114,7 +114,6 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({ onNavigate, currentS
 
     const menuItems = [
         { name: 'Home', icon: Home },
-        { name: 'Explore', icon: Compass },
         { name: 'Library', icon: FolderHeart },
     ];
 

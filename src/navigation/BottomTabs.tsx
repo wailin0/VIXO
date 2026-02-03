@@ -1,14 +1,13 @@
 import React, { useState } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { HomeScreen } from '../screens/HomeScreen';
-import { ExploreScreen } from '../screens/ExploreScreen';
 import { LibraryScreen } from '../screens/LibraryScreen';
 import { FloatingMenu } from '../components/FloatingMenu';
 
 export const BottomTabs = () => {
-    const [currentScreen, setCurrentScreen] = useState<'Home' | 'Explore' | 'Library'>('Home');
+    const [currentScreen, setCurrentScreen] = useState<'Home' | 'Library'>('Home');
 
-    const handleNavigate = (screen: 'Home' | 'Explore' | 'Library') => {
+    const handleNavigate = (screen: 'Home' | 'Library') => {
         setCurrentScreen(screen);
     };
 
@@ -16,8 +15,6 @@ export const BottomTabs = () => {
         switch (currentScreen) {
             case 'Home':
                 return <HomeScreen />;
-            case 'Explore':
-                return <ExploreScreen />;
             case 'Library':
                 return <LibraryScreen />;
             default:

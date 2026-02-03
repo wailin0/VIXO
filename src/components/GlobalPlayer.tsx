@@ -1,47 +1,65 @@
-import React, { useEffect, useState } from 'react';
-import { View, StyleSheet, TouchableOpacity, Dimensions, ActivityIndicator, Image, Platform } from 'react-native';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { View, StyleSheet, TouchableOpacity, Dimensions, ActivityIndicator, Image, Alert, ScrollView } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import VideoPlayer from 'react-native-video';
 import { usePlayerStore } from '../store/usePlayerStore';
+import { useDownloadStore } from '../store/useDownloadStore';
 import { useTheme } from '../theme/ThemeContext';
 import { Text } from './Text';
-import { X, ChevronDown, Play, Pause, Maximize2, PictureInPicture2 } from 'lucide-react-native';
+import { X, ChevronDown, Play, Pause, PictureInPicture2, Download, SkipForward, SkipBack } from 'lucide-react-native';
 import { PipedApi } from '../api/piped';
-import ReactNativeBlobUtil from 'react-native-blob-util';
+import { VixoApi } from '../api/vixo';
+import { DownloadManager } from '../services/DownloadManager';
+import { DownloadFormatModal } from './DownloadFormatModal';
+import type { VixoProcessResponse } from '../api/vixo';
 
-const { width, height } = Dimensions.get('window');
+const { width } = Dimensions.get('window');
 
 export const GlobalPlayer = () => {
-    const { currentVideo, isMinimized, closePlayer, minimizePlayer, expandPlayer } = usePlayerStore();
+    const { currentVideo, isMinimized, closePlayer, minimizePlayer, expandPlayer, playNext, playPrevious, playWithQueue, queue, queueIndex } = usePlayerStore();
+    const { isDownloaded, getDownloadedVideo, downloads } = useDownloadStore();
     const { theme } = useTheme();
 
     const [streamUrl, setStreamUrl] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [paused, setPaused] = useState(false);
+    const pausedRef = useRef(paused);
+    pausedRef.current = paused;
     const [isPip, setIsPip] = useState(false);
+    const [isDownloading, setIsDownloading] = useState(false);
+    const [downloadProgress, setDownloadProgress] = useState(0);
+    const [formatModalVisible, setFormatModalVisible] = useState(false);
+    const [processData, setProcessData] = useState<VixoProcessResponse | null>(null);
+    const [loadingFormats, setLoadingFormats] = useState(false);
 
     useEffect(() => {
+        if (!currentVideo) {
+            setStreamUrl(null);
+            return;
+        }
+        setStreamUrl(null); // Clear so VideoPlayer remounts with new source
+        setPaused(false);   // Auto-play when switching videos
         const fetchStream = async () => {
-            if (!currentVideo) return;
             setLoading(true);
-
-            // Check for local file first (Offline Mode)
-            // We assume video object might have `localFilePath` if coming from downloads,
-            // but if coming from Feed, we check if it exists in downloads store? 
-            // For simplicity, let's assume `currentVideo` might be a `DownloadedVideo`.
-            // Or we check ID. 
-            // For this MVP, we fetch Stream URL from API.
-
             try {
+                // 1. Prefer local file if already downloaded (offline)
+                const downloaded = getDownloadedVideo(currentVideo.id);
+                if (downloaded?.localFilePath) {
+                    setStreamUrl(downloaded.localFilePath);
+                    setLoading(false);
+                    return;
+                }
+
+                // 2. Check if currentVideo has localFilePath (e.g. from Library)
                 if ('localFilePath' in currentVideo && (currentVideo as any).localFilePath) {
                     setStreamUrl((currentVideo as any).localFilePath);
                     setLoading(false);
                     return;
                 }
 
-                // Fetch from API
+                // 3. Fetch stream URL from Piped API
                 const data = await PipedApi.getVideo(currentVideo.id);
                 const streams = data.streams || [];
-                // Get generic progressive mp4
                 const activeStream = streams.find((s: any) => s.format === 'MPEG-4') || streams[0];
 
                 if (activeStream) {
@@ -57,7 +75,72 @@ export const GlobalPlayer = () => {
         };
 
         fetchStream();
-    }, [currentVideo]);
+    }, [currentVideo, downloads]);
+
+    const handleDownloadPress = async () => {
+        if (!currentVideo || isDownloaded(currentVideo.id) || isDownloading) return;
+        setFormatModalVisible(true);
+        setLoadingFormats(true);
+        setProcessData(null);
+        try {
+            const data = await VixoApi.processUrl(`https://www.youtube.com/watch?v=${currentVideo.id}`);
+            if (data.success) setProcessData(data);
+            else setFormatModalVisible(false);
+        } catch (e) {
+            console.error('Failed to load formats', e);
+            setFormatModalVisible(false);
+            Alert.alert('Error', 'Could not load formats. Make sure the VIXO API is running on your machine.');
+        } finally {
+            setLoadingFormats(false);
+        }
+    };
+
+    const handleSelectFormat = async (formatId: string, _container: string) => {
+        if (!processData || !currentVideo || isDownloading) return;
+        setFormatModalVisible(false);
+        setIsDownloading(true);
+        setDownloadProgress(0);
+        try {
+            await DownloadManager.downloadWithProcessData(processData, formatId, (percent) => {
+                setDownloadProgress(percent);
+            });
+            const downloaded = getDownloadedVideo(currentVideo.id);
+            if (downloaded?.localFilePath) setStreamUrl(downloaded.localFilePath);
+        } catch (e) {
+            console.error('Download failed', e);
+            Alert.alert('Download Failed', 'Could not download video. Make sure the VIXO API is running on your machine.');
+        } finally {
+            setIsDownloading(false);
+            setDownloadProgress(0);
+        }
+    };
+
+    const showDownloadButton = currentVideo && !isDownloaded(currentVideo.id) && !isPip;
+
+    const handleVideoEnd = () => {
+        setTimeout(() => {
+            if (!pausedRef.current && queue.length > 0) {
+                playNext();
+            }
+        }, 150);
+    };
+
+    const nextVideos = useMemo(() => {
+        if (!currentVideo) return [];
+        if (queue.length > 0) {
+            return queue.slice(queueIndex + 1);
+        }
+        return downloads
+            .filter((d) => d.id !== currentVideo.id)
+            .sort((a, b) => b.downloadDate - a.downloadDate)
+            .slice(0, 20);
+    }, [currentVideo, queue, queueIndex, downloads]);
+
+    const handlePlayVideo = (video: typeof currentVideo) => {
+        if (!video) return;
+        const allVideos = queue.length > 0 ? queue : downloads;
+        playWithQueue(video, allVideos, false);
+    };
 
     if (!currentVideo) return null;
 
@@ -76,6 +159,16 @@ export const GlobalPlayer = () => {
                     </Text>
                     <Text variant="caption">{currentVideo.uploaderName}</Text>
                 </View>
+                {queue.length > 0 && (
+                    <>
+                        <TouchableOpacity onPress={playPrevious} style={{ padding: 8 }} disabled={queueIndex <= 0}>
+                            <SkipBack size={20} color={queueIndex <= 0 ? theme.colors.textSecondary : theme.colors.text} />
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={playNext} style={{ padding: 8 }}>
+                            <SkipForward size={20} color={theme.colors.text} />
+                        </TouchableOpacity>
+                    </>
+                )}
                 <TouchableOpacity onPress={() => setPaused(!paused)} style={{ padding: 8 }}>
                     {paused ? <Play size={20} color={theme.colors.text} fill={theme.colors.text} /> : <Pause size={20} color={theme.colors.text} fill={theme.colors.text} />}
                 </TouchableOpacity>
@@ -86,10 +179,21 @@ export const GlobalPlayer = () => {
                 {/* Hidden Video Player to keep audio running */}
                 {streamUrl && (
                     <VideoPlayer
-                        source={{ uri: streamUrl }}
+                        key={currentVideo.id}
+                        source={{
+                            uri: streamUrl,
+                            metadata: {
+                                title: currentVideo.title,
+                                artist: currentVideo.uploaderName,
+                                imageUri: currentVideo.thumbnailUrl,
+                            },
+                        }}
                         paused={paused}
                         playInBackground={true}
+                        showNotificationControls={true}
                         style={{ width: 0, height: 0 }}
+                        onEnd={handleVideoEnd}
+                        onPlaybackStateChanged={(e) => setPaused(!e.isPlaying)}
                     />
                 )}
             </TouchableOpacity>
@@ -98,7 +202,7 @@ export const GlobalPlayer = () => {
 
     // EXPANDED PLAYER
     return (
-        <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
+        <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
 
             {/* Video Surface */}
             <View style={[styles.videoContainer, isPip && styles.videoContainerPip]}>
@@ -109,12 +213,22 @@ export const GlobalPlayer = () => {
                 ) : streamUrl ? (
                     // @ts-ignore: react-native-video types missing pip props
                     <VideoPlayer
-                        source={{ uri: streamUrl }}
+                        key={currentVideo.id}
+                        source={{
+                            uri: streamUrl,
+                            metadata: {
+                                title: currentVideo.title,
+                                artist: currentVideo.uploaderName,
+                                imageUri: currentVideo.thumbnailUrl,
+                            },
+                        }}
                         style={styles.video}
                         resizeMode="contain"
                         controls={true} // Using native controls for MVP
                         paused={paused}
                         playInBackground={true}
+                        showNotificationControls={true}
+                        onPlaybackStateChanged={(e) => setPaused(!e.isPlaying)}
                         pictureInPicture={isPip}
                         onPictureInPictureStatusChanged={(data) => {
                             setIsPip(data.isActive);
@@ -124,6 +238,7 @@ export const GlobalPlayer = () => {
                         }}
                         poster={currentVideo.thumbnailUrl}
                         ignoreSilentSwitch="ignore"
+                        onEnd={handleVideoEnd}
                     />
                 ) : null}
 
@@ -140,17 +255,50 @@ export const GlobalPlayer = () => {
                         >
                             <PictureInPicture2 color="#FFF" size={24} />
                         </TouchableOpacity>
+
+                        {showDownloadButton && (
+                            <TouchableOpacity
+                                style={[styles.downloadButton, isDownloading && styles.downloadButtonDisabled]}
+                                onPress={handleDownloadPress}
+                                disabled={isDownloading}
+                            >
+                                {isDownloading ? (
+                                    <View style={styles.downloadProgressWrap}>
+                                        <ActivityIndicator size="small" color="#FFF" />
+                                        <Text style={styles.downloadProgressText}>{downloadProgress}%</Text>
+                                    </View>
+                                ) : (
+                                    <Download color="#FFF" size={24} />
+                                )}
+                            </TouchableOpacity>
+                        )}
                     </>
                 )}
             </View>
 
             {/* Body Info - Hide in PiP */}
             {!isPip && (
-                <View style={{ padding: 16 }}>
+                <ScrollView style={styles.bodyScroll} contentContainerStyle={styles.bodyContent} showsVerticalScrollIndicator={false}>
+                    {queue.length > 0 && (
+                        <View style={[styles.queueControls, { borderBottomColor: theme.colors.border }]}>
+                            <TouchableOpacity
+                                onPress={playPrevious}
+                                disabled={queueIndex <= 0}
+                                style={[styles.skipBtn, queueIndex <= 0 && { opacity: 0.4 }]}
+                            >
+                                <SkipBack size={24} color={theme.colors.text} />
+                                <Text variant="caption" color={theme.colors.text}>Previous</Text>
+                            </TouchableOpacity>
+                            <Text variant="caption" color={theme.colors.textSecondary}>
+                                {queueIndex + 1} / {queue.length}
+                            </Text>
+                            <TouchableOpacity onPress={playNext} style={styles.skipBtn}>
+                                <SkipForward size={24} color={theme.colors.text} />
+                                <Text variant="caption" color={theme.colors.text}>Next</Text>
+                            </TouchableOpacity>
+                        </View>
+                    )}
                     <Text variant="h3" numberOfLines={2}>{currentVideo.title}</Text>
-                    <Text variant="caption" color={theme.colors.textSecondary} style={{ marginTop: 8 }}>
-                        {currentVideo.views} views • {currentVideo.uploadedDate}
-                    </Text>
 
                     <View style={[styles.channelRow, { borderTopColor: theme.colors.border, borderBottomColor: theme.colors.border, marginTop: 16 }]}>
                         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -159,14 +307,38 @@ export const GlobalPlayer = () => {
                             </View>
                             <Text variant="body" style={{ fontWeight: '600', marginLeft: 10 }}>{currentVideo.uploaderName}</Text>
                         </View>
-                        <TouchableOpacity style={{ backgroundColor: theme.colors.text, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 }}>
-                            <Text style={{ color: theme.colors.background, fontWeight: '600' }}>Subscribe</Text>
-                        </TouchableOpacity>
                     </View>
-                </View>
+
+                    {nextVideos.length > 0 && (
+                        <View style={styles.upNextSection}>
+                            <Text variant="h3" style={styles.upNextTitle}>Up Next</Text>
+                            {nextVideos.map((video) => (
+                                <TouchableOpacity
+                                    key={video.id}
+                                    style={[styles.nextVideoCard, { backgroundColor: theme.colors.surface }]}
+                                    onPress={() => handlePlayVideo(video)}
+                                    activeOpacity={0.7}
+                                >
+                                    <Image source={{ uri: video.thumbnailUrl }} style={styles.nextVideoThumb} />
+                                    <View style={styles.nextVideoInfo}>
+                                        <Text variant="body" numberOfLines={2} style={styles.nextVideoTitle}>{video.title}</Text>
+                                        <Text variant="caption" color={theme.colors.textSecondary}>{video.uploaderName}</Text>
+                                    </View>
+                                </TouchableOpacity>
+                            ))}
+                        </View>
+                    )}
+                </ScrollView>
             )}
 
-        </View>
+            <DownloadFormatModal
+                visible={formatModalVisible}
+                onClose={() => setFormatModalVisible(false)}
+                processData={processData}
+                loading={loadingFormats}
+                onSelectFormat={handleSelectFormat}
+            />
+        </SafeAreaView>
     );
 };
 
@@ -216,6 +388,28 @@ const styles = StyleSheet.create({
         borderRadius: 20,
         padding: 8,
     },
+    downloadButton: {
+        position: 'absolute',
+        top: 40,
+        right: 56,
+        zIndex: 10,
+        backgroundColor: 'rgba(0,0,0,0.5)',
+        borderRadius: 20,
+        padding: 8,
+    },
+    downloadButtonDisabled: {
+        opacity: 0.8,
+    },
+    downloadProgressWrap: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    downloadProgressText: {
+        color: '#FFF',
+        fontSize: 12,
+        fontWeight: '600',
+    },
 
     // Mini Player
     miniPlayer: {
@@ -248,6 +442,19 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
     },
 
+    queueControls: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingBottom: 12,
+        marginBottom: 12,
+        borderBottomWidth: 1,
+    },
+    skipBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
     channelRow: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -255,6 +462,40 @@ const styles = StyleSheet.create({
         paddingVertical: 12,
         borderTopWidth: 1,
         borderBottomWidth: 1,
+    },
+    bodyScroll: {
+        flex: 1,
+    },
+    bodyContent: {
+        padding: 16,
+        paddingBottom: 40,
+    },
+    upNextSection: {
+        marginTop: 24,
+    },
+    upNextTitle: {
+        marginBottom: 12,
+    },
+    nextVideoCard: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        padding: 10,
+        borderRadius: 12,
+        marginBottom: 8,
+    },
+    nextVideoThumb: {
+        width: 80,
+        height: 45,
+        borderRadius: 8,
+        backgroundColor: '#333',
+    },
+    nextVideoInfo: {
+        flex: 1,
+        marginLeft: 12,
+    },
+    nextVideoTitle: {
+        fontWeight: '600',
+        fontSize: 14,
     },
     avatar: {
         width: 32,

@@ -1,37 +1,38 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { DownloadedVideo } from '../types';
-import type { MMKV } from 'react-native-mmkv'; // Type-only import is safe
 
-// Safely initialize MMKV
+// react-native-mmkv V4 uses createMMKV() instead of new MMKV()
+// See: https://github.com/mrousavy/react-native-mmkv
+const inMemoryStore: Record<string, string> = {};
+
 export const storage = (() => {
     try {
-        // Use require to prevent crash if module is missing/broken
-        const { MMKV } = require('react-native-mmkv');
-        if (!MMKV) throw new Error("MMKV class not found in export");
-        return new MMKV();
+        const { createMMKV } = require('react-native-mmkv');
+        return createMMKV();
     } catch (e) {
-        console.error("Failed to initialize MMKV. Using mock storage.", e);
+        console.error("Failed to initialize MMKV. Using in-memory fallback.", e);
         return {
-            getString: () => null,
-            set: () => { },
-            delete: () => { },
-            rec: () => { }, // Adding potential missing methods to be safe
-        } as unknown as MMKV;
+            set: (key: string, value: string) => { inMemoryStore[key] = value; },
+            getString: (key: string) => inMemoryStore[key] ?? undefined,
+            remove: () => false,
+        };
     }
 })();
 
-// Create a storage adapter for Zustand
+// Create a storage adapter for Zustand persist
 const zustandStorage = {
     setItem: (name: string, value: string) => {
-        return storage.set(name, value);
+        storage.set(name, value);
     },
     getItem: (name: string) => {
         const value = storage.getString(name);
         return value ?? null;
     },
     removeItem: (name: string) => {
-        return storage.delete(name);
+        if (typeof storage.remove === 'function') {
+            storage.remove(name);
+        }
     },
 };
 
@@ -40,6 +41,7 @@ interface DownloadState {
     addDownload: (video: DownloadedVideo) => void;
     removeDownload: (videoId: string) => void;
     isDownloaded: (videoId: string) => boolean;
+    getDownloadedVideo: (videoId: string) => DownloadedVideo | undefined;
 }
 
 export const useDownloadStore = create<DownloadState>()(
@@ -62,6 +64,10 @@ export const useDownloadStore = create<DownloadState>()(
 
             isDownloaded: (videoId: string) => {
                 return get().downloads.some(d => d.id === videoId);
+            },
+
+            getDownloadedVideo: (videoId: string) => {
+                return get().downloads.find(d => d.id === videoId);
             }
         }),
         {
