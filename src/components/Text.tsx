@@ -3,7 +3,7 @@ import { Text as RNText, TextProps as RNTextProps, StyleSheet, TextStyle } from 
 import { useTheme } from '../theme/ThemeContext';
 
 interface TextProps extends RNTextProps {
-    variant?: 'h1' | 'h2' | 'body' | 'caption';
+    variant?: 'h1' | 'h2' | 'h3' | 'body' | 'caption';
     color?: string; // Optional override
     center?: boolean;
 }

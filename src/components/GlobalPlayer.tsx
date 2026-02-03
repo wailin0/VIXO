@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { View, StyleSheet, TouchableOpacity, Dimensions, ActivityIndicator, Image } from 'react-native';
+import { View, StyleSheet, TouchableOpacity, Dimensions, ActivityIndicator, Image, Platform } from 'react-native';
 import VideoPlayer from 'react-native-video';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { useTheme } from '../theme/ThemeContext';
 import { Text } from './Text';
-import { X, ChevronDown, Play, Pause, Maximize2 } from 'lucide-react-native';
+import { X, ChevronDown, Play, Pause, Maximize2, PictureInPicture2 } from 'lucide-react-native';
 import { PipedApi } from '../api/piped';
 import ReactNativeBlobUtil from 'react-native-blob-util';
 
@@ -17,6 +17,7 @@ export const GlobalPlayer = () => {
     const [streamUrl, setStreamUrl] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [paused, setPaused] = useState(false);
+    const [isPip, setIsPip] = useState(false);
 
     useEffect(() => {
         const fetchStream = async () => {
@@ -60,7 +61,7 @@ export const GlobalPlayer = () => {
 
     if (!currentVideo) return null;
 
-    if (isMinimized) {
+    if (isMinimized && !isPip) {
         // MINI PLAYER
         return (
             <TouchableOpacity
@@ -100,12 +101,13 @@ export const GlobalPlayer = () => {
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
 
             {/* Video Surface */}
-            <View style={styles.videoContainer}>
+            <View style={[styles.videoContainer, isPip && styles.videoContainerPip]}>
                 {loading ? (
                     <View style={styles.loadingOverlay}>
                         <ActivityIndicator size="large" color={theme.colors.primary} />
                     </View>
                 ) : streamUrl ? (
+                    // @ts-ignore: react-native-video types missing pip props
                     <VideoPlayer
                         source={{ uri: streamUrl }}
                         style={styles.video}
@@ -113,36 +115,56 @@ export const GlobalPlayer = () => {
                         controls={true} // Using native controls for MVP
                         paused={paused}
                         playInBackground={true}
+                        pictureInPicture={isPip}
+                        onPictureInPictureStatusChanged={(data) => {
+                            setIsPip(data.isActive);
+                        }}
+                        onRestoreUserInterfaceForPictureInPictureStop={() => {
+                            setIsPip(false);
+                        }}
                         poster={currentVideo.thumbnailUrl}
                         ignoreSilentSwitch="ignore"
                     />
                 ) : null}
 
-                {/* Custom Overlay (Back Button) */}
-                <TouchableOpacity style={styles.backButton} onPress={minimizePlayer}>
-                    <ChevronDown color="#FFF" size={32} />
-                </TouchableOpacity>
+                {/* Custom Overlay (Back Button) - Hide in PiP */}
+                {!isPip && (
+                    <>
+                        <TouchableOpacity style={styles.backButton} onPress={minimizePlayer}>
+                            <ChevronDown color="#FFF" size={32} />
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                            style={styles.pipButton}
+                            onPress={() => setIsPip(true)}
+                        >
+                            <PictureInPicture2 color="#FFF" size={24} />
+                        </TouchableOpacity>
+                    </>
+                )}
             </View>
 
-            {/* Body Info */}
-            <View style={{ padding: 16 }}>
-                <Text variant="h3" numberOfLines={2}>{currentVideo.title}</Text>
-                <Text variant="caption" color={theme.colors.textSecondary} style={{ marginTop: 8 }}>
-                    {currentVideo.views} views • {currentVideo.uploadedDate}
-                </Text>
+            {/* Body Info - Hide in PiP */}
+            {!isPip && (
+                <View style={{ padding: 16 }}>
+                    <Text variant="h3" numberOfLines={2}>{currentVideo.title}</Text>
+                    <Text variant="caption" color={theme.colors.textSecondary} style={{ marginTop: 8 }}>
+                        {currentVideo.views} views • {currentVideo.uploadedDate}
+                    </Text>
 
-                <View style={[styles.channelRow, { borderTopColor: theme.colors.border, borderBottomColor: theme.colors.border, marginTop: 16 }]}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        <View style={[styles.avatar, { backgroundColor: theme.colors.surface }]}>
-                            <Text style={{ fontWeight: 'bold' }}>{currentVideo.uploaderName.charAt(0)}</Text>
+                    <View style={[styles.channelRow, { borderTopColor: theme.colors.border, borderBottomColor: theme.colors.border, marginTop: 16 }]}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                            <View style={[styles.avatar, { backgroundColor: theme.colors.surface }]}>
+                                <Text style={{ fontWeight: 'bold' }}>{currentVideo.uploaderName.charAt(0)}</Text>
+                            </View>
+                            <Text variant="body" style={{ fontWeight: '600', marginLeft: 10 }}>{currentVideo.uploaderName}</Text>
                         </View>
-                        <Text variant="body" style={{ fontWeight: '600', marginLeft: 10 }}>{currentVideo.uploaderName}</Text>
+                        <TouchableOpacity style={{ backgroundColor: theme.colors.text, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 }}>
+                            <Text style={{ color: theme.colors.background, fontWeight: '600' }}>Subscribe</Text>
+                        </TouchableOpacity>
                     </View>
-                    <TouchableOpacity style={{ backgroundColor: theme.colors.text, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 }}>
-                        <Text style={{ color: theme.colors.background, fontWeight: '600' }}>Subscribe</Text>
-                    </TouchableOpacity>
                 </View>
-            </View>
+            )}
 
         </View>
     );
@@ -163,6 +185,10 @@ const styles = StyleSheet.create({
         backgroundColor: '#000',
         position: 'relative',
     },
+    videoContainerPip: {
+        width: '100%',
+        height: '100%', // Fill the PiP window
+    },
     video: {
         width: '100%',
         height: '100%',
@@ -180,6 +206,15 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(0,0,0,0.5)',
         borderRadius: 20,
         padding: 4,
+    },
+    pipButton: {
+        position: 'absolute',
+        top: 40,
+        right: 16,
+        zIndex: 10,
+        backgroundColor: 'rgba(0,0,0,0.5)',
+        borderRadius: 20,
+        padding: 8,
     },
 
     // Mini Player

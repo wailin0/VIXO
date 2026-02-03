@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import {
     View,
     TouchableOpacity,
@@ -25,10 +25,28 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({ onNavigate, currentS
     const { theme } = useTheme();
     const [isExpanded, setIsExpanded] = useState(false);
 
+    const [contentSide, setContentSide] = useState<'left' | 'right'>('left');
+    const wasExpandedRef = useRef(false);
+
     const pan = useRef(new Animated.ValueXY({ x: SCREEN_WIDTH - BUTTON_SIZE - 20, y: SCREEN_HEIGHT - BUTTON_SIZE - 100 })).current;
     const menuAnimation = useRef(new Animated.Value(0)).current;
 
-    const panResponder = useRef(
+    const toggleMenu = () => {
+        const toValue = isExpanded ? 0 : 1;
+        Animated.spring(menuAnimation, {
+            toValue,
+            useNativeDriver: false,
+            friction: 8,
+        }).start();
+        setIsExpanded(!isExpanded);
+    };
+
+    const handleNavigate = (screen: 'Home' | 'Explore' | 'Library') => {
+        onNavigate(screen);
+        toggleMenu();
+    };
+
+    const panResponder = useMemo(() =>
         PanResponder.create({
             onStartShouldSetPanResponder: () => true,
             onMoveShouldSetPanResponder: () => true,
@@ -38,6 +56,12 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({ onNavigate, currentS
                     y: (pan.y as any)._value,
                 });
                 pan.setValue({ x: 0, y: 0 });
+
+                // Store initial state and close if expanded to avoid jump glitches
+                wasExpandedRef.current = isExpanded;
+                if (isExpanded) {
+                    toggleMenu();
+                }
             },
             onPanResponderMove: Animated.event([null, { dx: pan.x, dy: pan.y }], {
                 useNativeDriver: false,
@@ -58,34 +82,35 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({ onNavigate, currentS
                 if (currentY < 60) finalY = 60;
                 if (currentY > SCREEN_HEIGHT - BUTTON_SIZE - 100) finalY = SCREEN_HEIGHT - BUTTON_SIZE - 100;
 
+                // Determine side automatically
+                if (finalX > SCREEN_WIDTH / 2) {
+                    setContentSide('left');
+                } else {
+                    setContentSide('right');
+                }
+
                 Animated.spring(pan, {
                     toValue: { x: finalX, y: finalY },
                     useNativeDriver: false,
                     friction: 7,
                 }).start();
 
-                // If barely moved, treat as tap
+                // If barely moved and wasn't expanded at start (or we closed it and want to re-open? No, tap toggles)
+                // If it was expanded, we closed it in grant. If it's a tap, we should leave it closed?
+                // Logic: 
+                // Expanded -> Grant (Close) -> Release (Tap) -> ?
+                // If I tap to close: Expanded -> Grant(Close) -> Closed. Correct.
+                // If I tap to open: Closed -> Grant(No op) -> Release (Tap) -> Open. Correct.
+                // So if wasExpanded is true, we already closed it. Do nothing.
+                // If wasExpanded is false, we open it.
                 if (Math.abs(gesture.dx) < 5 && Math.abs(gesture.dy) < 5) {
-                    toggleMenu();
+                    if (!wasExpandedRef.current) {
+                        toggleMenu();
+                    }
                 }
             },
-        })
-    ).current;
-
-    const toggleMenu = () => {
-        const toValue = isExpanded ? 0 : 1;
-        Animated.spring(menuAnimation, {
-            toValue,
-            useNativeDriver: false,
-            friction: 8,
-        }).start();
-        setIsExpanded(!isExpanded);
-    };
-
-    const handleNavigate = (screen: 'Home' | 'Explore' | 'Library') => {
-        onNavigate(screen);
-        toggleMenu();
-    };
+        }), [isExpanded, toggleMenu, pan] // Dependencies for useMemo
+    );
 
     const menuItems = [
         { name: 'Home', icon: Home },
@@ -102,9 +127,10 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({ onNavigate, currentS
                         const angle = (Math.PI / 2 / (menuItems.length - 1)) * index - Math.PI / 4;
                         const distance = 80;
 
+                        const direction = contentSide === 'left' ? -1 : 1;
                         const translateX = menuAnimation.interpolate({
                             inputRange: [0, 1],
-                            outputRange: [0, Math.cos(angle) * distance],
+                            outputRange: [0, Math.cos(angle) * distance * direction],
                         });
 
                         const translateY = menuAnimation.interpolate({
